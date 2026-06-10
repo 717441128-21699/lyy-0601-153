@@ -42,9 +42,11 @@ const Storage = {
     const notes = (await this.getNotes()).filter(n => n.courseId !== id);
     const cards = (await this.getCards()).filter(c => c.courseId !== id);
     const questions = (await this.getQuestions()).filter(q => q.courseId !== id);
+    const reviewHistory = (await this.getReviewHistory()).filter(r => r.courseId !== id);
     await this.set('notes', notes);
     await this.set('cards', cards);
     await this.set('questions', questions);
+    await this.set('reviewHistory', reviewHistory);
   },
 
   // Notes (摘录)
