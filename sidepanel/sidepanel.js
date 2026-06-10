@@ -546,8 +546,14 @@ const App = {
 
   async captureFromVideo() {
     if (!this.state.currentCourseId) {
-      alert('请先创建或选择一个课程');
-      return;
+      if (this.state.courses.length === 0) {
+        const ok = confirm('还没有课程，需要先创建一个课程才能保存笔记。是否新建课程？');
+        if (ok) this.showCourseModal();
+        return;
+      } else {
+        this.showCoursePickerForCapture();
+        return;
+      }
     }
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab) return;
@@ -565,6 +571,44 @@ const App = {
       tags: [],
       screenshot: screenshot || ''
     });
+  },
+
+  async showCoursePickerForCapture() {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    let videoHint = '';
+    if (tab) {
+      const info = await chrome.runtime.sendMessage({ action: 'getVideoInfo', tabId: tab.id });
+      if (info) videoHint = `🎬 检测到视频：${info.title || '未知'}`;
+    }
+    const html = `
+      <div class="modal-header">
+        <div class="modal-title">请选择保存笔记的课程</div>
+        <button class="modal-close" onclick="App.closeModal()">×</button>
+      </div>
+      ${videoHint ? `<div style="padding:8px 12px;background:#ebf8ff;border-radius:6px;margin-bottom:12px;font-size:11px;color:#2b6cb0">${videoHint}</div>` : ''}
+      <p style="font-size:11px;color:var(--text-secondary);margin-bottom:10px">笔记需要归属到一个课程，请选择或新建：</p>
+      <div style="max-height:260px;overflow-y:auto;margin-bottom:12px;border:1px solid var(--border);border-radius:6px">
+        ${this.state.courses.map(c => `
+          <div onclick="App.pickCourseAndCapture('${c.id}')" style="padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center" onmouseover="this.style.background='var(--bg-hover)'" onmouseout="this.style.background=''">
+            <span style="font-size:13px;font-weight:500">${this.escapeHtml(c.name)}</span>
+            <span style="font-size:11px;color:var(--text-secondary)">${(c.description || '').substring(0, 20)}${(c.description||'').length > 20 ? '...' : ''}</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="App.showCourseModal()">+ 新建课程</button>
+        <button class="btn btn-secondary" onclick="App.closeModal()">取消</button>
+      </div>
+    `;
+    this.openModal(html);
+  },
+
+  async pickCourseAndCapture(courseId) {
+    this.state.currentCourseId = courseId;
+    await Storage.setCurrentCourseId(courseId);
+    await this.renderCourseSelect();
+    this.closeModal();
+    this.captureFromVideo();
   },
 
   async attachScreenshot() {
@@ -600,9 +644,23 @@ const App = {
 
   async checkPendingNote() {
     const pending = await Storage.get('pendingNote');
-    if (pending && this.state.currentCourseId) {
+    if (!pending) return;
+    if (this.state.currentCourseId) {
       setTimeout(() => {
         this.showNoteModal(null, pending);
+      }, 500);
+    } else if (this.state.courses.length > 0) {
+      setTimeout(() => {
+        this.showCoursePickerForNote(pending);
+      }, 500);
+    } else {
+      setTimeout(() => {
+        const ok = confirm('还没有课程，需要先创建一个课程才能保存笔记。是否新建课程？');
+        if (ok) {
+          this.showCourseModal();
+        } else {
+          Storage.set('pendingNote', null);
+        }
       }, 500);
     }
   },
@@ -883,6 +941,7 @@ const App = {
         <button class="filter-btn" onclick="App.filterReview('notes', this)">笔记</button>
         <button class="filter-btn" onclick="App.filterReview('cards', this)">卡片</button>
         <button class="filter-btn" onclick="App.filterReview('questions', this)">题目</button>
+        <button class="filter-btn" style="color:var(--danger)" onclick="App.filterReview('weak', this)">⚠️ 薄弱点</button>
       </div>
       <div id="reviewList"></div>
     `;
@@ -1048,6 +1107,12 @@ const App = {
   async renderReviewList(type) {
     const now = Date.now();
     const isDue = (item) => !item.nextReviewAt || item.nextReviewAt <= now;
+
+    if (type === 'weak') {
+      this.renderWeakPoints();
+      return;
+    }
+
     let html = '';
     if (type === 'all' || type === 'notes') {
       const notes = this.state.currentCourseId ? (await Storage.getNotesByCourse(this.state.currentCourseId)).filter(isDue) : [];
@@ -1063,6 +1128,174 @@ const App = {
     }
     if (!html) html = this.renderEmpty('没有待复习的内容，太棒了！🎉', '✨');
     document.getElementById('reviewList').innerHTML = html;
+  },
+
+  async renderWeakPoints() {
+    const data = await Storage.getAll();
+    const reviewHistory = data.reviewHistory || [];
+    const allNotes = data.notes || [];
+    const allCards = data.cards || [];
+    const allQuestions = data.questions || [];
+    const courses = data.courses || [];
+    const courseMap = Object.fromEntries(courses.map(c => [c.id, c.name]));
+
+    const recent7d = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const recentReviews = reviewHistory.filter(r => r.createdAt >= recent7d);
+
+    // 找做错(题目result=0/1且itemType=question) 或掌握下降的条目
+    const weakItemIds = new Map();
+    recentReviews.forEach(r => {
+      if (r.result <= 1) {
+        const key = `${r.itemType}:${r.itemId}`;
+        if (!weakItemIds.has(key)) weakItemIds.set(key, { type: r.itemType, id: r.itemId, courseId: r.courseId, failCount: 0 });
+        weakItemIds.get(key).failCount++;
+      }
+    });
+
+    // 也加入 mastery=0 的条目（未学习/学习中）
+    const lowMasteryItems = [
+      ...allNotes.filter(n => n.mastery <= 1).map(n => ({ type: 'note', id: n.id, courseId: n.courseId, data: n, failCount: 0 })),
+      ...allCards.filter(c => c.mastery <= 1).map(c => ({ type: 'card', id: c.id, courseId: c.courseId, data: c, failCount: 0 })),
+      ...allQuestions.filter(q => q.mastery <= 1).map(q => ({ type: 'question', id: q.id, courseId: q.courseId, data: q, failCount: 0 }))
+    ];
+
+    // 合并去重
+    const weakMap = new Map();
+    weakItemIds.forEach((v, k) => {
+      weakMap.set(v.id, { ...v, data: null });
+    });
+    lowMasteryItems.forEach(v => {
+      if (weakMap.has(v.id)) {
+        const existing = weakMap.get(v.id);
+        existing.failCount = Math.max(existing.failCount, v.failCount);
+      } else {
+        weakMap.set(v.id, { type: v.type, id: v.id, courseId: v.courseId, data: v.data, failCount: v.failCount });
+      }
+    });
+
+    // 填充 data
+    let weakList = [...weakMap.values()];
+    weakList.forEach(w => {
+      if (!w.data) {
+        if (w.type === 'note') w.data = allNotes.find(n => n.id === w.id);
+        else if (w.type === 'card') w.data = allCards.find(c => c.id === w.id);
+        else w.data = allQuestions.find(q => q.id === w.id);
+      }
+    });
+    weakList = weakList.filter(w => w.data);
+
+    // 收集所有标签用于筛选
+    const allTags = new Set();
+    weakList.forEach(w => { if (w.data.tags) w.data.tags.forEach(t => allTags.add(t)); });
+
+    if (!this.state.weakFilters) this.state.weakFilters = { courseId: null, tag: null };
+    const wf = this.state.weakFilters;
+
+    // 筛选
+    let filtered = weakList;
+    if (wf.courseId) filtered = filtered.filter(w => w.courseId === wf.courseId);
+    if (wf.tag) filtered = filtered.filter(w => (w.data.tags || []).includes(wf.tag));
+
+    // 排序：failCount 高的在前
+    filtered.sort((a, b) => (b.failCount || 0) - (a.failCount || 0));
+
+    const typeIcon = { note: '📝', card: '🃏', question: '✅' };
+    const resultIcon = { 0: '😵', 1: '🤔' };
+
+    const courseOptions = courses.map(c =>
+      `<option value="${c.id}" ${wf.courseId === c.id ? 'selected' : ''}>${this.escapeHtml(c.name)}</option>`
+    ).join('');
+    const tagOptions = [...allTags].map(t =>
+      `<option value="${t}" ${wf.tag === t ? 'selected' : ''}>#${this.escapeHtml(t)}</option>`
+    ).join('');
+
+    const listHtml = filtered.length ? filtered.map(w => {
+      const item = w.data;
+      const masteryLabel = this.state.settings.masteryLevels[item.mastery] || '未学习';
+      return `
+        <div class="card" style="border-left:3px solid var(--danger)">
+          <div class="card-header">
+            <div style="display:flex;gap:6px;align-items:center">
+              <span>${typeIcon[w.type]}</span>
+              <span class="mastery-badge mastery-${item.mastery}">${masteryLabel}</span>
+              ${w.failCount > 0 ? `<span class="tag" style="background:#fed7d7;color:#c53030">错${w.failCount}次</span>` : ''}
+            </div>
+            <div class="card-actions">
+              <button class="btn btn-secondary btn-sm" onclick="App.locateItem('${w.type}','${w.id}','${w.courseId}')">📍 定位</button>
+            </div>
+          </div>
+          <div class="card-content" style="font-size:12px">${this.escapeHtml(w.type === 'note' ? item.content?.substring(0, 60) : w.type === 'card' ? item.question : item.question)}</div>
+          <div class="card-meta">
+            <span>📚 ${courseMap[w.courseId] || '未知'}</span>
+            ${(item.tags || []).map(t => `<span class="tag">#${t}</span>`).join(' ')}
+          </div>
+        </div>
+      `;
+    }).join('') : this.renderEmpty('暂无薄弱点内容，太棒了！🎉', '💪');
+
+    document.getElementById('reviewList').innerHTML = `
+      <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
+        <select class="select-input" style="width:auto;flex:1;min-width:100px;font-size:11px" onchange="App.setWeakFilter('courseId',this.value)">
+          <option value="">全部课程</option>
+          ${courseOptions}
+        </select>
+        <select class="select-input" style="width:auto;flex:1;min-width:80px;font-size:11px" onchange="App.setWeakFilter('tag',this.value)">
+          <option value="">全部标签</option>
+          ${tagOptions}
+        </select>
+        ${filtered.length > 0 ? `<button class="btn btn-danger btn-sm" onclick="App.reviewWeakPoints()">🔄 重新复习这组</button>` : ''}
+      </div>
+      <div style="font-size:11px;color:var(--text-secondary);margin-bottom:8px">
+        近7天做错或掌握度低的条目共 <strong style="color:var(--danger)">${weakList.length}</strong> 项${wf.courseId || wf.tag ? `，筛选后 ${filtered.length} 项` : ''}
+      </div>
+      ${listHtml}
+    `;
+  },
+
+  setWeakFilter(key, value) {
+    if (!this.state.weakFilters) this.state.weakFilters = {};
+    this.state.weakFilters[key] = value || null;
+    this.renderWeakPoints();
+  },
+
+  async reviewWeakPoints() {
+    const data = await Storage.getAll();
+    const wf = this.state.weakFilters || {};
+    const reviewHistory = data.reviewHistory || [];
+    const recent7d = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const recentReviews = reviewHistory.filter(r => r.createdAt >= recent7d);
+
+    const weakItemIds = new Set();
+    recentReviews.forEach(r => { if (r.result <= 1) weakItemIds.add(`${r.itemType}:${r.itemId}`); });
+
+    let queue = [];
+    const addIfWeak = (items, type) => {
+      items.forEach(item => {
+        const key = `${type}:${item.id}`;
+        const isLow = (item.mastery || 0) <= 1;
+        const isFailed = weakItemIds.has(key);
+        if (isLow || isFailed) {
+          if (wf.courseId && item.courseId !== wf.courseId) return;
+          if (wf.tag && !(item.tags || []).includes(wf.tag)) return;
+          queue.push({ type, data: item });
+        }
+      });
+    };
+    addIfWeak(data.notes || [], 'note');
+    addIfWeak(data.cards || [], 'card');
+    addIfWeak(data.questions || [], 'question');
+
+    if (queue.length === 0) { alert('没有薄弱点内容可复习'); return; }
+    queue.sort(() => Math.random() - 0.5);
+
+    const initialMastery = {};
+    queue.forEach(({ type, data }) => { initialMastery[`${type}:${data.id}`] = data.mastery || 0; });
+
+    this.state.reviewQueue = queue;
+    this.state.reviewIndex = 0;
+    this.state.reviewMode = 'special';
+    this.state.reviewStats = { initialMastery, results: [], correctCount: 0, questionTotal: 0 };
+    this.showReviewItem();
   },
 
   filterReview(type, btn) {
@@ -1508,35 +1741,47 @@ const App = {
       </h4>
 
       <div class="card" style="margin-bottom:14px;padding:10px">
-        <div style="display:flex;gap:4px;align-items:flex-end;height:110px;margin-bottom:8px">
+        <div style="display:flex;gap:4px;align-items:flex-end;height:120px;margin-bottom:4px">
           ${trendData.map(t => {
-            const h = Math.max(3, Math.round((t.reviewCount / maxReview) * 80));
+            const hReview = Math.max(2, Math.round((t.reviewCount / maxReview) * 70));
+            const hMastery = Math.max(1, Math.min(30, Math.abs(t.masteryDelta) * 6));
+            const dueBarH = Math.max(1, Math.min(20, (t.dueChange > 0 ? t.dueChange : 0) * 4));
             const expanded = expandedDays.has(t.dayKey);
             return `
-              <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer"
-                   onclick="App.toggleTrendDay('${t.dayKey}')" title="${t.dayLabel}: 复习${t.reviewCount}次">
-                <div style="font-size:9px;color:${t.masteryDelta>=0?'var(--success)':'var(--danger)'};font-weight:600">
+              <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer"
+                   onclick="App.toggleTrendDay('${t.dayKey}')"
+                   title="${t.dayLabel}: 复习${t.reviewCount}次 · 掌握${t.masteryDelta>=0?'+':''}${t.masteryDelta} · 待复习${t.dueChange>=0?'+':''}${t.dueChange}">
+                <div style="font-size:8px;color:${t.masteryDelta>=0?'var(--success)':'var(--danger)'};font-weight:700;line-height:1">
                   ${t.masteryDelta>=0?'+':''}${t.masteryDelta}
                 </div>
-                <div style="width:100%;display:flex;justify-content:center">
-                  <div style="width:${days===7?'70%':'100%'};max-width:28px;height:${h}px;
+                <div style="width:100%;display:flex;justify-content:center;gap:1px;align-items:flex-end;height:76px">
+                  <div style="width:${days===7?'45%':'48%'};max-width:14px;height:${hReview}px;
                               background:${t.isToday?'linear-gradient(180deg,var(--primary),var(--secondary))':'linear-gradient(180deg,#a3bffa,#667eea)'};
-                              border-radius:${days===7?'4px':'2px'} ${days===7?'4px':'2px'} 0 0;
-                              box-shadow:${t.isToday?'0 0 6px rgba(102,126,234,0.5)':'none'};
-                              opacity:${expanded?1:0.85}"></div>
+                              border-radius:${days===7?'3px':'1px'} ${days===7?'3px':'1px'} 0 0;
+                              opacity:${expanded?1:0.85}" title="复习${t.reviewCount}次"></div>
+                  <div style="width:${days===7?'25%':'26%'};max-width:8px;height:${hMastery}px;
+                              background:${t.masteryDelta>=0?'var(--success)':'var(--danger)'};
+                              border-radius:${days===7?'2px':'1px'} 0 0;
+                              opacity:0.7" title="掌握${t.masteryDelta>=0?'+':''}${t.masteryDelta}"></div>
+                  <div style="width:${days===7?'20%':'18%'};max-width:6px;height:${dueBarH}px;
+                              background:var(--warning);
+                              border-radius:${days===7?'2px':'1px'} 0 0;
+                              opacity:0.6" title="待复习${t.dueChange>=0?'+':''}${t.dueChange}"></div>
                 </div>
-                <div style="font-size:${days===7?'10px':'8px'};color:${t.isToday?'var(--primary)':'var(--text-secondary)'};font-weight:${t.isToday?'700':'500'};white-space:nowrap">
-                  ${t.dayLabel}${t.isToday?'今':''}
+                <div style="font-size:${days===7?'9px':'7px'};color:${t.isToday?'var(--primary)':'var(--text-secondary)'};font-weight:${t.isToday?'700':'500'};white-space:nowrap">
+                  ${t.dayLabel}
                 </div>
-                <div style="font-size:${days===7?'10px':'8px'};color:var(--text-secondary);font-weight:600">${t.reviewCount}</div>
+                <div style="font-size:${days===7?'9px':'7px'};color:var(--text-secondary);font-weight:600">${t.reviewCount}</div>
               </div>
             `;
           }).join('')}
         </div>
-
-        <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-secondary);padding:0 4px;flex-wrap:wrap;gap:6px">
-          <span>📊 柱高=复习次数 · 顶部数字=掌握净增(+/-)</span>
-          <span>7天总复习：<strong style="color:var(--primary)">${trendData.reduce((s,t)=>s+t.reviewCount,0)}</strong> · 净提升：<strong style="color:var(--success)">${trendData.reduce((s,t)=>s+t.masteryDelta,0)}</strong></span>
+        <div style="display:flex;gap:12px;font-size:9px;color:var(--text-secondary);padding:0 4px;flex-wrap:wrap;align-items:center">
+          <span style="display:flex;align-items:center;gap:3px"><span style="width:8px;height:8px;background:var(--primary);border-radius:2px;display:inline-block"></span>复习量</span>
+          <span style="display:flex;align-items:center;gap:3px"><span style="width:6px;height:8px;background:var(--success);border-radius:2px;display:inline-block"></span>掌握提升</span>
+          <span style="display:flex;align-items:center;gap:3px"><span style="width:5px;height:8px;background:var(--danger);border-radius:2px;display:inline-block"></span>掌握下降</span>
+          <span style="display:flex;align-items:center;gap:3px"><span style="width:5px;height:8px;background:var(--warning);border-radius:2px;display:inline-block"></span>待复习增加</span>
+          <span style="margin-left:auto">${days}天总复习：<strong style="color:var(--primary)">${trendData.reduce((s,t)=>s+t.reviewCount,0)}</strong> · 净提升：<strong style="color:var(--success)">${trendData.reduce((s,t)=>s+t.masteryDelta,0)}</strong></span>
         </div>
       </div>
 
@@ -1548,6 +1793,15 @@ const App = {
           if (r.itemType === 'card') return allCards.find(c => c.id === r.itemId)?.question?.substring(0, 25) || '卡片';
           return allQuestions.find(q => q.id === r.itemId)?.question?.substring(0, 25) || '题目';
         };
+        const getItemDest = (r) => {
+          let item = allNotes.find(n => n.id === r.itemId);
+          if (!item) item = allCards.find(c => c.id === r.itemId);
+          if (!item) item = allQuestions.find(q => q.id === r.itemId);
+          if (!item) return '';
+          const masteryNow = this.state.settings.masteryLevels[item.mastery] || '';
+          const nextDate = item.nextReviewAt ? new Date(item.nextReviewAt).toLocaleDateString() : '—';
+          return `→ ${masteryNow} · 下次${nextDate}`;
+        };
         return `
           <div class="card" style="margin-bottom:10px;padding:10px;border-left:3px solid var(--primary)">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
@@ -1558,18 +1812,23 @@ const App = {
                 <span style="margin-left:6px">+${t.newItems} 新增</span>
               </div>
             </div>
-            ${t.reviews.length === 0 ? `<div style="font-size:11px;color:var(--text-secondary);text-align:center;padding:10px">今天还没有复习记录</div>` :
-              `<div style="max-height:180px;overflow-y:auto">
-                ${t.reviews.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).map(r => `
-                  <div style="padding:6px 8px;margin-bottom:4px;background:var(--bg-hover);border-radius:4px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px"
+            ${t.reviews.length === 0 ? `<div style="font-size:11px;color:var(--text-secondary);text-align:center;padding:10px">当天没有复习记录</div>` :
+              `<div style="max-height:200px;overflow-y:auto">
+                ${t.reviews.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).map(r => {
+                  const dest = getItemDest(r);
+                  return `
+                  <div style="padding:6px 8px;margin-bottom:4px;background:var(--bg-hover);border-radius:4px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px"
                        onclick="App.locateItem('${r.itemType}','${r.itemId}','${r.courseId}')">
                     <div style="flex:1;min-width:0">
                       <div style="font-size:10px;color:var(--text-secondary)">${typeMap[r.itemType]} · ${courseMap[r.courseId]?.name || '未知课程'} · ${new Date(r.createdAt).toLocaleTimeString().slice(0,5)}</div>
                       <div style="font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escapeHtml(getItemInfo(r))}</div>
                     </div>
-                    <span class="tag" style="font-size:9px;flex-shrink:0">${resultMap[r.result] || ''}</span>
-                  </div>
-                `).join('')}
+                    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0">
+                      <span class="tag" style="font-size:9px">${resultMap[r.result] || ''}</span>
+                      ${dest ? `<span style="font-size:8px;color:var(--text-secondary);white-space:nowrap">${dest}</span>` : ''}
+                    </div>
+                  </div>`;
+                }).join('')}
               </div>`
             }
           </div>
@@ -1655,24 +1914,25 @@ const App = {
     const jumpToCourseItem = (type, itemId) => {
       this.locateItem(type, itemId, courseId);
     };
-    const jumpFromScreenshot = (noteId, src) => {
+    const jumpFromScreenshot = (noteId) => {
       const note = window.__cd_cNotes.find(n => n.id === noteId);
-      this.viewImage(src);
       if (note?.url && note?.timestamp !== undefined) {
-        setTimeout(() => this.jumpToVideo(note.url, note.timestamp), 300);
+        this.jumpToVideo(note.url, note.timestamp);
       }
-      // 同时高亮定位到笔记
-      setTimeout(() => {
-        this.state.highlightItemId = noteId;
-        this.state.currentCourseId = window.__cd_courseId;
-        Storage.setCurrentCourseId(window.__cd_courseId);
-        this.renderCourseSelect();
-        this.closeModal();
-        this.switchPanel('notes');
-      }, 600);
+      this.state.highlightItemId = noteId;
+      this.state.currentCourseId = window.__cd_courseId;
+      Storage.setCurrentCourseId(window.__cd_courseId);
+      this.renderCourseSelect();
+      this.closeModal();
+      this.switchPanel('notes');
+    };
+    const viewScreenshot = (noteId, src, evt) => {
+      evt.stopPropagation();
+      this.viewImage(src);
     };
     window.jumpFromScreenshot = jumpFromScreenshot;
     window.jumpToCourseItem = jumpToCourseItem;
+    window.viewScreenshot = viewScreenshot;
 
     const html = `
       <div style="position:relative;max-height:85vh;overflow-y:auto;padding-right:4px">
@@ -1721,12 +1981,13 @@ const App = {
         </div>
 
         ${screenshotNotes.length > 0 ? `
-          <h4 style="font-size:12px;margin:4px 0 8px">🖼 摘录截图 (${screenshotNotes.length})</h4>
+          <h4 style="font-size:12px;margin:4px 0 8px">🖼 摘录截图 (${screenshotNotes.length}) <span style="font-size:10px;color:var(--text-secondary);font-weight:400">点击跳转 · 双击看大图</span></h4>
           <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:14px">
             ${screenshotNotes.map(n => `
-              <img src="${n.screenshot}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:4px;cursor:pointer;border:1px solid var(--border)"
-                   onclick="jumpFromScreenshot('${n.id}','${n.screenshot}')"
-                   title="点击查看大图 · 有视频可跳转">
+              <div style="position:relative;cursor:pointer" onclick="jumpFromScreenshot('${n.id}')" ondblclick="viewScreenshot('${n.id}','${n.screenshot}',event)">
+                <img src="${n.screenshot}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:4px;border:1px solid var(--border);display:block">
+                <div style="position:absolute;bottom:2px;right:2px;background:rgba(0,0,0,0.5);color:white;font-size:8px;padding:1px 4px;border-radius:2px">🔍</div>
+              </div>
             `).join('')}
           </div>
         ` : ''}
@@ -2036,12 +2297,18 @@ const App = {
 
   scrollToHighlighted() {
     if (!this.state.highlightItemId) return;
-    setTimeout(() => {
-      const el = document.getElementById(`item-${this.state.highlightItemId}`);
+    const id = this.state.highlightItemId;
+    let attempts = 0;
+    const tryScroll = () => {
+      attempts++;
+      const el = document.getElementById(`item-${id}`);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (attempts < 8) {
+        setTimeout(tryScroll, 100);
       }
-    }, 80);
+    };
+    setTimeout(tryScroll, 80);
   }
 };
 
