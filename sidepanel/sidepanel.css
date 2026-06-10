@@ -788,3 +788,24 @@ body {
   object-fit: contain;
   border-radius: 4px;
 }
+
+/* Highlight animation */
+@keyframes highlightPulse {
+  0% { box-shadow: 0 0 0 0 rgba(102, 126, 234, 0.6); transform: scale(1); }
+  50% { box-shadow: 0 0 0 6px rgba(102, 126, 234, 0.15); transform: scale(1.015); }
+  100% { box-shadow: 0 0 0 0 rgba(102, 126, 234, 0); transform: scale(1); }
+}
+
+/* Checkbox style in cards */
+.card input[type="checkbox"] {
+  accent-color: #667eea;
+}
+
+/* Review list section headers */
+#reviewList h4 {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  padding: 6px 0;
+  z-index: 2;
+}

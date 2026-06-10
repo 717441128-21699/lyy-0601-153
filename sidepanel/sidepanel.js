@@ -68,6 +68,9 @@ const App = {
       settings: () => this.renderSettingsPanel()
     };
     renderers[panelId]?.();
+    if (['notes', 'cards', 'questions'].includes(panelId)) {
+      this.scrollToHighlighted();
+    }
   },
 
   async renderCourseSelect() {
@@ -348,8 +351,10 @@ const App = {
   renderNoteCard(note, selected = false) {
     const masteryLabel = this.state.settings.masteryLevels[note.mastery] || '未学习';
     const tagsHtml = (note.tags || []).map(t => `<span class="tag">#${t}</span>`).join(' ');
+    const isHighlight = this.state.highlightItemId === note.id;
+    if (isHighlight) setTimeout(() => this.clearHighlight(), 2500);
     return `
-      <div class="card" style="${selected ? 'border:2px solid var(--primary);background:#f0f5ff' : ''}">
+      <div id="item-${note.id}" class="card" style="${selected ? 'border:2px solid var(--primary);background:#f0f5ff' : ''}${isHighlight ? 'box-shadow:0 0 0 3px rgba(102,126,234,0.4);background:#fffbeb;animation:highlightPulse 0.8s ease-in-out 3' : ''}">
         <div class="card-header">
           <div style="display:flex;gap:8px;align-items:flex-start;flex:1;min-width:0">
             <input type="checkbox" style="width:16px;height:16px;cursor:pointer;margin-top:2px;flex-shrink:0"
@@ -626,8 +631,10 @@ const App = {
 
   renderCardItem(card) {
     const masteryLabel = this.state.settings.masteryLevels[card.mastery] || '未学习';
+    const isHighlight = this.state.highlightItemId === card.id;
+    if (isHighlight) setTimeout(() => this.clearHighlight(), 2500);
     return `
-      <div class="card">
+      <div id="item-${card.id}" class="card" style="${isHighlight ? 'box-shadow:0 0 0 3px rgba(102,126,234,0.4);background:#fffbeb;animation:highlightPulse 0.8s ease-in-out 3' : ''}">
         <div class="card-header">
           <span class="mastery-badge mastery-${card.mastery}">${masteryLabel}</span>
           <div class="card-actions">
@@ -754,8 +761,10 @@ const App = {
         ${String.fromCharCode(65 + i)}. ${this.escapeHtml(opt)} ${isCorrect ? '✓' : ''}
       </div>`;
     }).join('');
+    const isHighlight = this.state.highlightItemId === q.id;
+    if (isHighlight) setTimeout(() => this.clearHighlight(), 2500);
     return `
-      <div class="card">
+      <div id="item-${q.id}" class="card" style="${isHighlight ? 'box-shadow:0 0 0 3px rgba(102,126,234,0.4);background:#fffbeb;animation:highlightPulse 0.8s ease-in-out 3' : ''}">
         <div class="card-header">
           <span class="mastery-badge mastery-${q.mastery}">${masteryLabel}</span>
           <div class="card-actions">
@@ -844,27 +853,29 @@ const App = {
   async renderReviewPanel() {
     const panel = document.getElementById('panel-review');
     const now = Date.now();
-    const allNotes = this.state.currentCourseId ? await Storage.getNotesByCourse(this.state.currentCourseId) : [];
-    const allCards = this.state.currentCourseId ? await Storage.getCardsByCourse(this.state.currentCourseId) : [];
-    const allQuestions = this.state.currentCourseId ? await Storage.getQuestionsByCourse(this.state.currentCourseId) : [];
+    const data = await Storage.getAll();
+    const allNotes = data.notes || [];
+    const allCards = data.cards || [];
+    const allQuestions = data.questions || [];
 
     const isDue = (item) => !item.nextReviewAt || item.nextReviewAt <= now;
-
     const dueNotes = allNotes.filter(isDue);
     const dueCards = allCards.filter(isDue);
     const dueQuestions = allQuestions.filter(isDue);
     const totalDue = dueNotes.length + dueCards.length + dueQuestions.length;
+    const totalItems = allNotes.length + allCards.length + allQuestions.length;
 
     panel.innerHTML = `
       <div class="stats-grid">
         <div class="stat-card"><div class="stat-value">${totalDue}</div><div class="stat-label">待复习</div></div>
-        <div class="stat-card"><div class="stat-value">${allNotes.length + allCards.length + allQuestions.length}</div><div class="stat-label">总条目</div></div>
+        <div class="stat-card"><div class="stat-value">${totalItems}</div><div class="stat-label">总条目</div></div>
         <div class="stat-card"><div class="stat-value">${dueNotes.length}</div><div class="stat-label">笔记待复习</div></div>
         <div class="stat-card"><div class="stat-value">${dueCards.length + dueQuestions.length}</div><div class="stat-label">题目待复习</div></div>
       </div>
       <div class="action-row">
-        <button class="btn btn-primary btn-sm" onclick="App.startReview()">▶ 开始复习模式</button>
-        <button class="btn btn-success btn-sm" onclick="App.exportReviewList('markdown')">📥 导出 Markdown</button>
+        <button class="btn btn-primary btn-sm" onclick="App.startReview()">▶ 快速复习（待复习）</button>
+        <button class="btn btn-sm" style="background:var(--secondary);color:white" onclick="App.showSpecialReviewConfig()">🎯 专项复习</button>
+        <button class="btn btn-success btn-sm" onclick="App.exportReviewList('markdown')">📥 导出 MD</button>
         <button class="btn btn-secondary btn-sm" onclick="App.exportReviewList('json')">📥 导出 JSON</button>
       </div>
       <div class="filter-bar">
@@ -876,6 +887,162 @@ const App = {
       <div id="reviewList"></div>
     `;
     this.renderReviewList('all');
+  },
+
+  async showSpecialReviewConfig() {
+    const data = await Storage.getAll();
+    const courses = data.courses || [];
+    const allTags = new Set();
+    (data.notes || []).forEach(n => (n.tags || []).forEach(t => allTags.add(t)));
+    const tagList = [...allTags];
+
+    const html = `
+      <div class="modal-header">
+        <div class="modal-title">🎯 专项复习 - 设置筛选条件</div>
+        <button class="modal-close" onclick="App.closeModal()">×</button>
+      </div>
+
+      <div class="form-group">
+        <label class="label">课程（多选，留空=全部）</label>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:90px;overflow-y:auto;padding:6px;border:1px solid var(--border);border-radius:6px">
+          ${courses.length === 0 ? '<span style="font-size:11px;color:var(--text-secondary)">暂无课程</span>' : courses.map(c => `
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;padding:3px 8px;border-radius:12px;background:var(--bg-hover)" onclick="event.stopPropagation()">
+              <input type="checkbox" class="src-course" value="${c.id}" checked> ${this.escapeHtml(c.name)}
+            </label>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="label">题型</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;padding:4px 10px;border-radius:12px;background:var(--bg-hover)">
+            <input type="checkbox" class="src-type" value="note" checked> 📝笔记
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;padding:4px 10px;border-radius:12px;background:var(--bg-hover)">
+            <input type="checkbox" class="src-type" value="card" checked> 🃏卡片
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;padding:4px 10px;border-radius:12px;background:var(--bg-hover)">
+            <input type="checkbox" class="src-type" value="question" checked> ✅题目
+          </label>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="label">标签（多选，留空=全部）</label>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:80px;overflow-y:auto;padding:6px;border:1px solid var(--border);border-radius:6px">
+          ${tagList.length === 0 ? '<span style="font-size:11px;color:var(--text-secondary)">暂无标签</span>' : tagList.map(t => `
+            <label style="display:inline-flex;align-items:center;gap:3px;font-size:10px;cursor:pointer;padding:2px 7px;border-radius:10px;background:#ebf4ff;color:var(--primary)">
+              <input type="checkbox" class="src-tag" value="${t}"> #${this.escapeHtml(t)}
+            </label>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="label">掌握程度</label>
+        <div style="display:flex;flex-wrap:wrap;gap:5px">
+          ${this.state.settings.masteryLevels.map((l, i) => `
+            <label style="display:inline-flex;align-items:center;gap:3px;font-size:10px;cursor:pointer;padding:3px 7px;border-radius:10px;background:var(--bg-hover)">
+              <input type="checkbox" class="src-mastery" value="${i}" checked> <span class="mastery-badge mastery-${i}" style="font-size:10px">${l}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="label">内容范围</label>
+        <select class="select-input" id="srcScope">
+          <option value="due">只复习待复习内容</option>
+          <option value="all">复习全部匹配内容</option>
+          <option value="random20">随机抽取 20 条匹配内容</option>
+          <option value="random50">随机抽取 50 条匹配内容</option>
+        </select>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="App.closeModal()">取消</button>
+        <button class="btn btn-primary" onclick="App.startSpecialReview()">▶ 开始专项复习</button>
+      </div>
+    `;
+    this.openModal(html);
+  },
+
+  async startSpecialReview() {
+    const data = await Storage.getAll();
+    const now = Date.now();
+    const selectedCourses = [...document.querySelectorAll('.src-course:checked')].map(el => el.value);
+    const selectedTypes = [...document.querySelectorAll('.src-type:checked')].map(el => el.value);
+    const selectedTags = [...document.querySelectorAll('.src-tag:checked')].map(el => el.value);
+    const selectedMastery = [...document.querySelectorAll('.src-mastery:checked')].map(el => parseInt(el.value));
+    const scope = document.getElementById('srcScope').value;
+
+    if (selectedTypes.length === 0) { alert('请至少选择一种题型'); return; }
+    if (selectedMastery.length === 0) { alert('请至少选择一种掌握程度'); return; }
+
+    const matchCourse = (item) => selectedCourses.length === 0 || selectedCourses.includes(item.courseId);
+    const matchMastery = (item) => selectedMastery.includes(item.mastery || 0);
+    const matchTags = (item) => {
+      if (selectedTags.length === 0) return true;
+      const itemTags = item.tags || [];
+      return selectedTags.some(t => itemTags.includes(t));
+    };
+    const matchDue = (item) => scope === 'all' || !item.nextReviewAt || item.nextReviewAt <= now;
+
+    let queue = [];
+    if (selectedTypes.includes('note')) {
+      queue.push(...(data.notes || []).filter(n => matchCourse(n) && matchMastery(n) && matchTags(n) && matchDue(n)).map(n => ({ type: 'note', data: n })));
+    }
+    if (selectedTypes.includes('card')) {
+      queue.push(...(data.cards || []).filter(c => matchCourse(c) && matchMastery(c) && matchDue(c)).map(c => ({ type: 'card', data: c })));
+    }
+    if (selectedTypes.includes('question')) {
+      queue.push(...(data.questions || []).filter(q => matchCourse(q) && matchMastery(q) && matchDue(q)).map(q => ({ type: 'question', data: q })));
+    }
+
+    // 标签匹配特殊处理：若选择了标签，则进一步过滤笔记中带标签的条目，卡片/题目也按关联noteId或包含标签关键词过滤
+    if (selectedTags.length > 0) {
+      const noteIdsWithTag = new Set(queue.filter(x => x.type === 'note').map(x => x.data.id));
+      queue = queue.filter(x => {
+        if (x.type === 'note') return true;
+        if (x.type === 'card') {
+          const txt = (x.data.question || '') + (x.data.answer || '');
+          return selectedTags.some(t => txt.includes(t)) || noteIdsWithTag.has(x.data.noteId);
+        }
+        if (x.type === 'question') {
+          const txt = (x.data.question || '') + (x.data.options || []).join(' ');
+          return selectedTags.some(t => txt.includes(t));
+        }
+        return true;
+      });
+    }
+
+    // 打乱
+    queue.sort(() => Math.random() - 0.5);
+    // 范围限制
+    if (scope === 'random20' && queue.length > 20) queue = queue.slice(0, 20);
+    if (scope === 'random50' && queue.length > 50) queue = queue.slice(0, 50);
+
+    if (queue.length === 0) {
+      alert('没有匹配的复习内容，请放宽筛选条件');
+      return;
+    }
+
+    // 保存初始掌握度用于统计
+    const initialMastery = {};
+    queue.forEach(({ type, data }) => { initialMastery[`${type}:${data.id}`] = data.mastery || 0; });
+
+    this.state.reviewQueue = queue;
+    this.state.reviewIndex = 0;
+    this.state.reviewMode = 'special';
+    this.state.reviewStats = {
+      initialMastery,
+      results: [],
+      correctCount: 0,
+      questionTotal: 0
+    };
+    this.closeModal();
+    this.showReviewItem();
   },
 
   async renderReviewList(type) {
@@ -924,8 +1091,12 @@ const App = {
   showReviewItem() {
     const { reviewQueue: q, reviewIndex: i } = this.state;
     if (i >= q.length) {
-      alert(`🎉 复习完成！共复习 ${q.length} 项内容。`);
-      this.switchPanel('review');
+      if (this.state.reviewMode === 'special') {
+        this.showReviewSummary();
+      } else {
+        alert(`🎉 复习完成！共复习 ${q.length} 项内容。`);
+        this.switchPanel('review');
+      }
       return;
     }
     const item = q[i];
@@ -1013,10 +1184,20 @@ const App = {
   async markReview(masteryDelta) {
     const { reviewQueue: q, reviewIndex: i } = this.state;
     const item = q[i];
-    const newMastery = Math.max(0, Math.min(3, (item.data.mastery || 0) + (masteryDelta >= 2 ? 1 : -1)));
+    const oldMastery = item.data.mastery || 0;
+    const newMastery = Math.max(0, Math.min(3, oldMastery + (masteryDelta >= 2 ? 1 : -1)));
     item.data.mastery = newMastery;
     item.data.reviewCount = (item.data.reviewCount || 0) + 1;
     item.data.nextReviewAt = Storage.calculateNextReview(newMastery, this.state.settings);
+
+    // 检查选项题是否答对过（通过DOM结果div）
+    let questionCorrect = null;
+    if (item.type === 'question') {
+      const resultDiv = document.getElementById('reviewQResult');
+      if (resultDiv && resultDiv.style.display === 'block') {
+        questionCorrect = resultDiv.style.color.includes('success') || resultDiv.textContent.includes('正确');
+      }
+    }
 
     if (item.type === 'note') await Storage.saveNote(item.data);
     else if (item.type === 'card') await Storage.saveCard(item.data);
@@ -1025,12 +1206,168 @@ const App = {
     await Storage.addReviewRecord({
       itemType: item.type,
       itemId: item.data.id,
-      courseId: this.state.currentCourseId,
+      courseId: item.data.courseId || this.state.currentCourseId,
       result: masteryDelta
     });
 
+    // 统计
+    if (this.state.reviewStats) {
+      this.state.reviewStats.results.push({
+        type: item.type,
+        id: item.data.id,
+        oldMastery,
+        newMastery,
+        result: masteryDelta,
+        questionCorrect,
+        nextReviewAt: item.data.nextReviewAt
+      });
+      if (item.type === 'question' && questionCorrect !== null) {
+        this.state.reviewStats.questionTotal++;
+        if (questionCorrect) this.state.reviewStats.correctCount++;
+      }
+    }
+
     this.state.reviewIndex++;
     this.showReviewItem();
+  },
+
+  showReviewSummary() {
+    const { reviewStats: s, reviewQueue: q } = this.state;
+    if (!s) { this.switchPanel('review'); return; }
+
+    const total = q.length;
+    const questionAcc = s.questionTotal > 0 ? Math.round((s.correctCount / s.questionTotal) * 100) : null;
+
+    let masteryUp = 0, masteryDown = 0, masterySame = 0;
+    const resultsByType = { note: [], card: [], question: [] };
+    s.results.forEach(r => {
+      if (r.newMastery > r.oldMastery) masteryUp++;
+      else if (r.newMastery < r.oldMastery) masteryDown++;
+      else masterySame++;
+      resultsByType[r.type].push(r);
+    });
+
+    const nextReviewSoon = s.results.filter(r => {
+      const days = Math.round((r.nextReviewAt - Date.now()) / (24 * 60 * 60 * 1000));
+      return days <= 3;
+    }).length;
+    const nextReviewLater = s.results.filter(r => {
+      const days = Math.round((r.nextReviewAt - Date.now()) / (24 * 60 * 60 * 1000));
+      return days > 7;
+    }).length;
+
+    const avgNextReviewDays = s.results.length > 0
+      ? Math.round(s.results.reduce((sum, r) => sum + Math.max(0, (r.nextReviewAt - Date.now()) / (24 * 60 * 60 * 1000)), 0) / s.results.length)
+      : 0;
+
+    // 建议
+    let suggestion = '';
+    if (questionAcc !== null) {
+      if (questionAcc >= 80) suggestion = '🎉 正确率很高！可以考虑加快学习新内容。';
+      else if (questionAcc >= 60) suggestion = '📈 正确率不错，建议 3 天后再复习一次这些内容。';
+      else suggestion = '⚠️ 正确率较低，建议明天就重新复习这些题目。';
+    } else if (masteryUp > masteryDown) {
+      suggestion = '📈 掌握程度整体提升，继续保持节奏！';
+    } else if (masteryDown > masteryUp) {
+      suggestion = '⚠️ 掌握程度有所下降，建议缩短复习间隔。';
+    } else {
+      suggestion = '✨ 稳定发挥，按计划继续复习即可。';
+    }
+
+    const html = `
+      <div style="position:relative;max-height:85vh;overflow-y:auto;padding-right:4px">
+        <div class="modal-header" style="position:sticky;top:0;background:white;z-index:10;padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:14px">
+          <div>
+            <div class="modal-title">🎉 专项复习完成！</div>
+            <div style="font-size:11px;color:var(--text-secondary);margin-top:2px">共复习 ${total} 项内容 · ${new Date().toLocaleTimeString()}</div>
+          </div>
+          <button class="modal-close" onclick="App.closeModal();App.switchPanel('review')">×</button>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-value">${total}</div>
+            <div class="stat-label">复习总数</div>
+          </div>
+          ${questionAcc !== null ? `
+            <div class="stat-card">
+              <div class="stat-value" style="color:${questionAcc >= 60 ? 'var(--success)' : 'var(--danger)'}">${questionAcc}%</div>
+              <div class="stat-label">题目正确率 (${s.correctCount}/${s.questionTotal})</div>
+            </div>
+          ` : ''}
+          <div class="stat-card">
+            <div class="stat-value" style="color:var(--success)">${masteryUp}</div>
+            <div class="stat-label">掌握提升</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" style="color:var(--danger)">${masteryDown}</div>
+            <div class="stat-label">掌握下降</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" style="color:var(--info)">${avgNextReviewDays}天</div>
+            <div class="stat-label">平均下次复习</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" style="color:var(--warning)">${nextReviewSoon}</div>
+            <div class="stat-label">3 天内需复习</div>
+          </div>
+        </div>
+
+        <div style="padding:12px;background:linear-gradient(135deg,#ebf8ff,#e9d8fd);border-radius:8px;margin-bottom:14px">
+          <div style="font-size:12px;font-weight:600;margin-bottom:4px">💡 学习建议</div>
+          <div style="font-size:12px">${suggestion}</div>
+        </div>
+
+        <h4 style="font-size:12px;margin:4px 0 8px">📋 各题型统计</h4>
+        <div style="margin-bottom:14px;display:flex;flex-direction:column;gap:8px">
+          ${[['note', '📝 笔记'], ['card', '🃏 卡片'], ['question', '✅ 题目']].map(([t, label]) => {
+            const rs = resultsByType[t];
+            if (rs.length === 0) return '';
+            const up = rs.filter(r => r.newMastery > r.oldMastery).length;
+            const down = rs.filter(r => r.newMastery < r.oldMastery).length;
+            const acc = t === 'question' && s.questionTotal > 0
+              ? ` · 正确 ${rs.filter(r=>r.questionCorrect).length}/${rs.length}`
+              : '';
+            return `
+              <div style="padding:8px 10px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px">
+                <div style="font-size:12px;font-weight:500;margin-bottom:4px">${label} · ${rs.length} 项${acc}</div>
+                <div class="progress-bar"><div class="progress-fill" style="width:${Math.round(rs.length/total*100)}%"></div></div>
+                <div style="display:flex;gap:10px;margin-top:6px;font-size:11px">
+                  <span style="color:var(--success)">↑ ${up} 提升</span>
+                  <span style="color:var(--danger)">↓ ${down} 下降</span>
+                  <span style="color:var(--text-secondary)">= ${rs.length - up - down} 持平</span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <h4 style="font-size:12px;margin:4px 0 8px">📆 下次复习安排</h4>
+        <div style="margin-bottom:14px;display:flex;gap:6px;flex-wrap:wrap">
+          <span class="tag" style="background:#fed7d7;color:#c53030">3天内: ${nextReviewSoon} 项</span>
+          <span class="tag" style="background:#feebc8;color:#c05621">4-7天: ${s.results.length - nextReviewSoon - nextReviewLater} 项</span>
+          <span class="tag" style="background:#c6f6d5;color:#276749">7天以上: ${nextReviewLater} 项</span>
+        </div>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border)">
+          <button class="btn btn-primary btn-sm" style="flex:1;min-width:100px;justify-content:center"
+                  onclick="App.closeModal();App.switchPanel('progress')">
+            📊 查看进度
+          </button>
+          <button class="btn btn-success btn-sm" style="flex:1;min-width:100px;justify-content:center"
+                  onclick="App.closeModal();App.switchPanel('review')">
+            🔄 返回复习
+          </button>
+          <button class="btn btn-secondary btn-sm"
+                  onclick="App.exportReviewList('markdown')">
+            📥 导出报告
+          </button>
+        </div>
+      </div>
+    `;
+    this.openModal(html);
+    this.state.reviewMode = null;
+    this.state.reviewStats = null;
   },
 
   async exportReviewList(format) {
@@ -1096,6 +1433,60 @@ const App = {
       `;
     }).join('');
 
+    // =============== 学习趋势计算 ===============
+    if (!this.state.trendDays) this.state.trendDays = 7;
+    const days = this.state.trendDays;
+    const trendData = [];
+    const allNotes = data.notes || [];
+    const allCards = data.cards || [];
+    const allQuestions = data.questions || [];
+    const courseMap = Object.fromEntries(courses.map(c => [c.id, c]));
+
+    // 构建每天的数据
+    for (let d = days - 1; d >= 0; d--) {
+      const dt = new Date();
+      dt.setHours(0, 0, 0, 0);
+      dt.setDate(dt.getDate() - d);
+      const dayStart = dt.getTime();
+      const dayEnd = dayStart + 24 * 60 * 60 * 1000;
+      const dayKey = dt.toDateString();
+      const dayLabel = `${dt.getMonth() + 1}/${dt.getDate()}`;
+      const isToday = d === 0;
+
+      // 当天复习记录
+      const dayReviews = reviewHistory.filter(r => r.createdAt >= dayStart && r.createdAt < dayEnd);
+      const reviewCount = dayReviews.length;
+
+      // 当天掌握提升 = 复习结果 >= 2 (记得/熟练) 的数量 - 结果 < 2 的数量
+      // 简化：计算当天所有复习项中最终 mastery 比初始高的数量
+      let masteryGain = 0, masteryLoss = 0;
+      dayReviews.forEach(r => {
+        if (r.result >= 2) masteryGain++;
+        else masteryLoss++;
+      });
+      const masteryDelta = masteryGain - masteryLoss;
+
+      // 待复习变化（模拟：用当天复习的条数作为减少量，结合新增内容量估算）
+      // 简化：待复习减少 = 当天复习数，新增 = 当天所有创建条目
+      const newItems = [
+        ...allNotes.filter(n => n.createdAt >= dayStart && n.createdAt < dayEnd),
+        ...allCards.filter(c => c.createdAt >= dayStart && c.createdAt < dayEnd),
+        ...allQuestions.filter(q => q.createdAt >= dayStart && q.createdAt < dayEnd)
+      ].length;
+      const dueChange = newItems - reviewCount;
+
+      trendData.push({
+        dayKey, dayLabel, isToday, reviewCount, masteryGain, masteryLoss, masteryDelta, dueChange, newItems, reviews: dayReviews
+      });
+    }
+
+    const maxReview = Math.max(1, ...trendData.map(t => t.reviewCount));
+    const trendTab = days === 7 ? '最近7天' : '最近30天';
+
+    // =============== 展开的天数 ===============
+    if (!this.state.expandedTrendDays) this.state.expandedTrendDays = new Set();
+    const expandedDays = this.state.expandedTrendDays;
+
     panel.innerHTML = `
       <div class="stats-grid">
         <div class="stat-card">
@@ -1107,6 +1498,83 @@ const App = {
         <div class="stat-card"><div class="stat-value">${totalItems.length}</div><div class="stat-label">总学习条目</div></div>
         <div class="stat-card"><div class="stat-value">${reviewHistory.length}</div><div class="stat-label">历史复习次数</div></div>
       </div>
+
+      <h4 style="font-size:13px;margin:8px 0 10px;color:var(--text);display:flex;justify-content:space-between;align-items:center">
+        <span>📈 学习趋势 - ${trendTab}</span>
+        <span style="display:flex;gap:4px">
+          <button class="filter-btn ${days===7?'active':''}" onclick="App.setTrendDays(7)">7天</button>
+          <button class="filter-btn ${days===30?'active':''}" onclick="App.setTrendDays(30)">30天</button>
+        </span>
+      </h4>
+
+      <div class="card" style="margin-bottom:14px;padding:10px">
+        <div style="display:flex;gap:4px;align-items:flex-end;height:110px;margin-bottom:8px">
+          ${trendData.map(t => {
+            const h = Math.max(3, Math.round((t.reviewCount / maxReview) * 80));
+            const expanded = expandedDays.has(t.dayKey);
+            return `
+              <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer"
+                   onclick="App.toggleTrendDay('${t.dayKey}')" title="${t.dayLabel}: 复习${t.reviewCount}次">
+                <div style="font-size:9px;color:${t.masteryDelta>=0?'var(--success)':'var(--danger)'};font-weight:600">
+                  ${t.masteryDelta>=0?'+':''}${t.masteryDelta}
+                </div>
+                <div style="width:100%;display:flex;justify-content:center">
+                  <div style="width:${days===7?'70%':'100%'};max-width:28px;height:${h}px;
+                              background:${t.isToday?'linear-gradient(180deg,var(--primary),var(--secondary))':'linear-gradient(180deg,#a3bffa,#667eea)'};
+                              border-radius:${days===7?'4px':'2px'} ${days===7?'4px':'2px'} 0 0;
+                              box-shadow:${t.isToday?'0 0 6px rgba(102,126,234,0.5)':'none'};
+                              opacity:${expanded?1:0.85}"></div>
+                </div>
+                <div style="font-size:${days===7?'10px':'8px'};color:${t.isToday?'var(--primary)':'var(--text-secondary)'};font-weight:${t.isToday?'700':'500'};white-space:nowrap">
+                  ${t.dayLabel}${t.isToday?'今':''}
+                </div>
+                <div style="font-size:${days===7?'10px':'8px'};color:var(--text-secondary);font-weight:600">${t.reviewCount}</div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-secondary);padding:0 4px;flex-wrap:wrap;gap:6px">
+          <span>📊 柱高=复习次数 · 顶部数字=掌握净增(+/-)</span>
+          <span>7天总复习：<strong style="color:var(--primary)">${trendData.reduce((s,t)=>s+t.reviewCount,0)}</strong> · 净提升：<strong style="color:var(--success)">${trendData.reduce((s,t)=>s+t.masteryDelta,0)}</strong></span>
+        </div>
+      </div>
+
+      ${trendData.filter(t => expandedDays.has(t.dayKey)).map(t => {
+        const typeMap = { note: '📝笔记', card: '🃏卡片', question: '✅题目' };
+        const resultMap = ['😵不熟悉', '🤔模糊', '😊记得', '💯熟练'];
+        const getItemInfo = (r) => {
+          if (r.itemType === 'note') return allNotes.find(n => n.id === r.itemId)?.content?.substring(0, 25) || '笔记';
+          if (r.itemType === 'card') return allCards.find(c => c.id === r.itemId)?.question?.substring(0, 25) || '卡片';
+          return allQuestions.find(q => q.id === r.itemId)?.question?.substring(0, 25) || '题目';
+        };
+        return `
+          <div class="card" style="margin-bottom:10px;padding:10px;border-left:3px solid var(--primary)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <div style="font-size:12px;font-weight:600">📅 ${t.dayLabel} 复习详情 (${t.reviews.length})</div>
+              <div style="font-size:11px;color:var(--text-secondary)">
+                <span style="color:var(--success)">↑${t.masteryGain}</span>
+                <span style="color:var(--danger);margin-left:6px">↓${t.masteryLoss}</span>
+                <span style="margin-left:6px">+${t.newItems} 新增</span>
+              </div>
+            </div>
+            ${t.reviews.length === 0 ? `<div style="font-size:11px;color:var(--text-secondary);text-align:center;padding:10px">今天还没有复习记录</div>` :
+              `<div style="max-height:180px;overflow-y:auto">
+                ${t.reviews.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).map(r => `
+                  <div style="padding:6px 8px;margin-bottom:4px;background:var(--bg-hover);border-radius:4px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px"
+                       onclick="App.locateItem('${r.itemType}','${r.itemId}','${r.courseId}')">
+                    <div style="flex:1;min-width:0">
+                      <div style="font-size:10px;color:var(--text-secondary)">${typeMap[r.itemType]} · ${courseMap[r.courseId]?.name || '未知课程'} · ${new Date(r.createdAt).toLocaleTimeString().slice(0,5)}</div>
+                      <div style="font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${this.escapeHtml(getItemInfo(r))}</div>
+                    </div>
+                    <span class="tag" style="font-size:9px;flex-shrink:0">${resultMap[r.result] || ''}</span>
+                  </div>
+                `).join('')}
+              </div>`
+            }
+          </div>
+        `;
+      }).join('')}
 
       <h4 style="font-size:13px;margin:8px 0 10px;color:var(--text)">📈 掌握程度分布</h4>
       <div style="display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap">
@@ -1121,6 +1589,30 @@ const App = {
       <h4 style="font-size:13px;margin:8px 0 10px;color:var(--text)">📚 课程进度</h4>
       ${coursesHtml}
     `;
+  },
+
+  setTrendDays(days) {
+    this.state.trendDays = days;
+    this.renderProgressPanel();
+  },
+
+  toggleTrendDay(dayKey) {
+    if (!this.state.expandedTrendDays) this.state.expandedTrendDays = new Set();
+    if (this.state.expandedTrendDays.has(dayKey)) this.state.expandedTrendDays.delete(dayKey);
+    else this.state.expandedTrendDays.add(dayKey);
+    this.renderProgressPanel();
+  },
+
+  async locateItem(type, itemId, courseId) {
+    if (courseId) {
+      this.state.currentCourseId = courseId;
+      await Storage.setCurrentCourseId(courseId);
+      await this.renderCourseSelect();
+    }
+    this.state.highlightItemId = itemId;
+    this.closeModal();
+    const panelMap = { note: 'notes', card: 'cards', question: 'questions' };
+    this.switchPanel(panelMap[type] || 'notes');
   },
 
   async showCourseDetail(courseId) {
@@ -1158,15 +1650,10 @@ const App = {
       if (r.itemType === 'card') return cCards.find(c => c.id === r.itemId)?.question?.substring(0, 20) || '卡片';
       return cQuestions.find(q => q.id === r.itemId)?.question?.substring(0, 20) || '题目';
     };
+    window.__cd_courseId = courseId;
     window.__cd_cNotes = cNotes;
     const jumpToCourseItem = (type, itemId) => {
-      this.state.currentCourseId = courseId;
-      Storage.setCurrentCourseId(courseId);
-      this.renderCourseSelect();
-      this.closeModal();
-      if (type === 'note') this.switchPanel('notes');
-      else if (type === 'card') this.switchPanel('cards');
-      else this.switchPanel('questions');
+      this.locateItem(type, itemId, courseId);
     };
     const jumpFromScreenshot = (noteId, src) => {
       const note = window.__cd_cNotes.find(n => n.id === noteId);
@@ -1174,6 +1661,15 @@ const App = {
       if (note?.url && note?.timestamp !== undefined) {
         setTimeout(() => this.jumpToVideo(note.url, note.timestamp), 300);
       }
+      // 同时高亮定位到笔记
+      setTimeout(() => {
+        this.state.highlightItemId = noteId;
+        this.state.currentCourseId = window.__cd_courseId;
+        Storage.setCurrentCourseId(window.__cd_courseId);
+        this.renderCourseSelect();
+        this.closeModal();
+        this.switchPanel('notes');
+      }, 600);
     };
     window.jumpFromScreenshot = jumpFromScreenshot;
     window.jumpToCourseItem = jumpToCourseItem;
@@ -1525,6 +2021,27 @@ const App = {
       this.state.currentTags.push(val);
     }
     return this.state.currentTags || [];
+  },
+
+  clearHighlight() {
+    const id = this.state.highlightItemId;
+    if (!id) return;
+    document.querySelectorAll(`#item-${id}`).forEach(el => {
+      el.style.boxShadow = '';
+      el.style.background = '';
+      el.style.animation = '';
+    });
+    this.state.highlightItemId = null;
+  },
+
+  scrollToHighlighted() {
+    if (!this.state.highlightItemId) return;
+    setTimeout(() => {
+      const el = document.getElementById(`item-${this.state.highlightItemId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 80);
   }
 };
 
