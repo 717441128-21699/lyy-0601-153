@@ -53,14 +53,12 @@ function captureTimestamp() {
   chrome.runtime.sendMessage({
     action: 'openSidePanelWithNote',
     data: info
-  });
-  storePendingNote(info);
-  showToast('已记录时间点，侧边栏已打开');
-}
-
-function storePendingNote(info) {
-  chrome.storage.local.get('pendingNote', (data) => {
-    chrome.storage.local.set({ pendingNote: info });
+  }, (response) => {
+    if (response?.success) {
+      showToast('已记录时间点和截图，侧边栏已打开');
+    } else {
+      showToast('记录失败，请重试');
+    }
   });
 }
 

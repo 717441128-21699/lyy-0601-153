@@ -24,13 +24,19 @@ chrome.commands.onCommand.addListener(async (command) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   switch (msg.action) {
     case 'getVideoInfo':
-      handleGetVideoInfo(sender.tab?.id).then(sendResponse);
+      handleGetVideoInfo(msg.tabId || sender.tab?.id).then(sendResponse);
       return true;
     case 'jumpToTimestamp':
-      handleJumpToTimestamp(sender.tab?.id, msg.timestamp).then(sendResponse);
+      handleJumpToTimestamp(msg.tabId || sender.tab?.id, msg.timestamp).then(sendResponse);
+      return true;
+    case 'jumpToTimestampInNewTab':
+      handleJumpToTimestampInNewTab(msg.url, msg.timestamp).then(sendResponse);
       return true;
     case 'captureScreenshot':
-      handleCaptureScreenshot(sender.tab?.id).then(sendResponse);
+      handleCaptureScreenshot(msg.tabId || sender.tab?.id).then(sendResponse);
+      return true;
+    case 'openSidePanelWithNote':
+      handleOpenSidePanel(msg.data, sender).then(sendResponse);
       return true;
     case 'scheduleReminder':
       handleScheduleReminder(msg.data);
@@ -95,6 +101,78 @@ async function handleCaptureScreenshot(tabId) {
   } catch (e) {
     return null;
   }
+}
+
+async function handleOpenSidePanel(data, sender) {
+  try {
+    const screenshot = await chrome.tabs.captureVisibleTab(null, { format: 'png' });
+    const noteData = { ...data, screenshot };
+    await chrome.storage.local.set({ pendingNote: noteData });
+    if (sender.tab?.windowId) {
+      await chrome.sidePanel.open({ windowId: sender.tab.windowId });
+    } else {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.windowId) {
+        await chrome.sidePanel.open({ windowId: tab.windowId });
+      }
+    }
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+}
+
+async function handleJumpToTimestampInNewTab(url, timestamp) {
+  return new Promise((resolve) => {
+    chrome.tabs.create({ url }, (tab) => {
+      const tabId = tab.id;
+      let attempts = 0;
+      const maxAttempts = 30;
+      const tryJump = () => {
+        attempts++;
+        chrome.scripting.executeScript({
+          target: { tabId },
+          func: (ts) => {
+            const video = document.querySelector('video');
+            if (video) {
+              video.currentTime = ts;
+              video.play();
+              return true;
+            }
+            return false;
+          },
+          args: [timestamp]
+        }).then((result) => {
+          if (result[0]?.result) {
+            resolve({ success: true });
+          } else if (attempts < maxAttempts) {
+            setTimeout(tryJump, 500);
+          } else {
+            resolve({ success: false, error: 'Timeout waiting for video' });
+          }
+        }).catch(() => {
+          if (attempts < maxAttempts) {
+            setTimeout(tryJump, 500);
+          } else {
+            resolve({ success: false, error: 'Failed to inject script' });
+          }
+        });
+      };
+      setTimeout(tryJump, 1000);
+    });
+  });
+}
+
+function handleScheduleReminder(settings) {
+  chrome.alarms.clear('dailyReview', () => {
+    if (settings?.reminderEnabled && settings?.reminderTime) {
+      const [hour, minute] = settings.reminderTime.split(':').map(Number);
+      chrome.alarms.create('dailyReview', {
+        when: getNextAlarmTime(hour, minute),
+        periodInMinutes: 24 * 60
+      });
+    }
+  });
 }
 
 function initStorage() {

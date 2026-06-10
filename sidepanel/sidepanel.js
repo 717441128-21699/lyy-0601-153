@@ -93,8 +93,16 @@ const App = {
     this.switchPanel(this.state.currentPanel);
   },
 
-  showCourseModal(existing = null) {
-    const isEdit = !!existing;
+  async showCourseModal(courseIdOrObj = null) {
+    let course = null;
+    if (courseIdOrObj) {
+      if (typeof courseIdOrObj === 'string') {
+        course = this.state.courses.find(c => c.id === courseIdOrObj);
+      } else {
+        course = courseIdOrObj;
+      }
+    }
+    const isEdit = !!course;
     const html = `
       <div class="modal-header">
         <div class="modal-title">${isEdit ? '编辑课程' : '新建课程'}</div>
@@ -102,16 +110,16 @@ const App = {
       </div>
       <div class="form-group">
         <label class="label">课程名称</label>
-        <input type="text" class="text-input" id="courseName" value="${existing?.name || ''}" placeholder="例如：高等数学上册">
+        <input type="text" class="text-input" id="courseName" value="${this.escapeHtml(course?.name || '')}" placeholder="例如：高等数学上册">
       </div>
       <div class="form-group">
         <label class="label">课程描述（可选）</label>
-        <textarea class="text-area" id="courseDesc" placeholder="课程简介...">${existing?.description || ''}</textarea>
+        <textarea class="text-area" id="courseDesc" placeholder="课程简介...">${this.escapeHtml(course?.description || '')}</textarea>
       </div>
-      ${isEdit ? `<button class="btn btn-danger btn-sm btn-block" style="margin-top:8px" onclick="App.deleteCourse('${existing.id}')">删除课程（含所有数据）</button>` : ''}
+      ${isEdit ? `<button class="btn btn-danger btn-sm btn-block" style="margin-top:8px" onclick="App.deleteCourse('${course.id}')">删除课程（含所有数据）</button>` : ''}
       <div class="modal-footer">
         <button class="btn btn-secondary" onclick="App.closeModal()">取消</button>
-        <button class="btn btn-primary" onclick="App.saveCourse(${existing?.id ? `'${existing.id}'` : 'null'})">保存</button>
+        <button class="btn btn-primary" onclick="App.saveCourse(${course?.id ? `'${course.id}'` : 'null'})">保存</button>
       </div>
     `;
     this.openModal(html);
@@ -188,7 +196,7 @@ const App = {
       <div class="card">
         <div class="card-header">
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-            ${note.timestamp !== undefined ? `<span class="timestamp-badge" onclick="App.jumpToVideo('${note.url}', ${note.timestamp})">⏱ ${Storage.formatTime(note.timestamp)}</span>` : ''}
+            ${note.timestamp !== undefined && note.url ? `<span class="timestamp-badge" onclick="App.jumpToVideo('${note.url}', ${note.timestamp})">⏱ ${Storage.formatTime(note.timestamp)}</span>` : ''}
             <span class="mastery-badge mastery-${note.mastery}">${masteryLabel}</span>
           </div>
           <div class="card-actions">
@@ -197,7 +205,8 @@ const App = {
             <button class="btn btn-secondary btn-sm" onclick="App.deleteNote('${note.id}')">🗑</button>
           </div>
         </div>
-        ${note.content ? `<div class="card-content">${this.escapeHtml(note.content)}</div>` : ''}
+        ${note.videoTitle ? `<div class="card-meta" style="margin-top:0;color:var(--primary);font-weight:500">🎬 来源：${this.escapeHtml(note.videoTitle)}</div>` : ''}
+        ${note.content ? `<div class="card-content" style="${note.videoTitle ? 'margin-top:6px' : ''}">${this.escapeHtml(note.content)}</div>` : ''}
         ${note.screenshot ? `<img src="${note.screenshot}" class="screenshot-thumb" onclick="App.viewImage('${note.screenshot}')" alt="截图">` : ''}
         ${tagsHtml ? `<div class="card-meta">${tagsHtml}</div>` : ''}
         <div class="card-meta">
@@ -269,15 +278,16 @@ const App = {
     }
     const mastery = parseInt(document.getElementById('noteMastery').value);
     const tags = this.getTagsFromInput();
-    const screenshot = document.getElementById('screenshotPreview')?.src || '';
+    const screenshotEl = document.getElementById('screenshotPreview');
+    const screenshot = screenshotEl && screenshotEl.style.display !== 'none' ? screenshotEl.src : '';
 
     const pending = await Storage.get('pendingNote');
-    const existingData = id ? {} : (pending || {});
     const note = id ? (await Storage.getNotes()).find(n => n.id === id) : {
       courseId: this.state.currentCourseId,
-      url: existingData.url,
-      videoTitle: existingData.title,
-      screenshot: ''
+      url: pending?.url,
+      videoTitle: pending?.title,
+      screenshot: pending?.screenshot || '',
+      timestamp: pending?.timestamp
     };
     if (!id) {
       await Storage.set('pendingNote', null);
@@ -287,7 +297,7 @@ const App = {
     if (hasTimestamp) note.timestamp = timestamp;
     note.tags = tags;
     note.mastery = mastery;
-    if (!id && screenshot) note.screenshot = screenshot;
+    if (screenshot && screenshot !== 'about:blank') note.screenshot = screenshot;
     note.nextReviewAt = Storage.calculateNextReview(mastery, this.state.settings);
 
     await Storage.saveNote(note);
@@ -302,15 +312,26 @@ const App = {
   },
 
   async captureFromVideo() {
+    if (!this.state.currentCourseId) {
+      alert('请先创建或选择一个课程');
+      return;
+    }
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab) return;
-    const info = await chrome.runtime.sendMessage({ action: 'getVideoInfo' });
+    const info = await chrome.runtime.sendMessage({ action: 'getVideoInfo', tabId: tab.id });
     if (!info) {
       alert('未在当前页面检测到视频，请确保视频页面已打开并正在播放。');
       return;
     }
-    const screenshot = await chrome.runtime.sendMessage({ action: 'captureScreenshot' });
-    this.showNoteModal(null, { ...info, screenshot });
+    const screenshot = await chrome.runtime.sendMessage({ action: 'captureScreenshot', tabId: tab.id });
+    this.showNoteModal(null, {
+      content: '',
+      timestamp: info.currentTime,
+      url: info.url,
+      title: info.title,
+      tags: [],
+      screenshot: screenshot || ''
+    });
   },
 
   async attachScreenshot() {
@@ -323,19 +344,22 @@ const App = {
   },
 
   jumpToVideo(url, timestamp) {
-    chrome.tabs.query({}, (tabs) => {
+    chrome.tabs.query({}, async (tabs) => {
       let targetTab = tabs.find(t => t.url === url);
-      const jump = (tabId) => {
-        chrome.tabs.update(tabId, { active: true }, () => {
-          chrome.runtime.sendMessage({ action: 'jumpToTimestamp', timestamp });
-        });
-      };
       if (targetTab) {
         chrome.windows.update(targetTab.windowId, { focused: true });
-        jump(targetTab.id);
+        chrome.tabs.update(targetTab.id, { active: true }, async () => {
+          await chrome.runtime.sendMessage({
+            action: 'jumpToTimestamp',
+            tabId: targetTab.id,
+            timestamp
+          });
+        });
       } else {
-        chrome.tabs.create({ url }, (tab) => {
-          setTimeout(() => jump(tab.id), 2000);
+        await chrome.runtime.sendMessage({
+          action: 'jumpToTimestampInNewTab',
+          url,
+          timestamp
         });
       }
     });
