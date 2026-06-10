@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>学习备考助手</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-top">
+        <div class="logo">
+          <span class="logo-icon">📚</span>
+          <span class="logo-text">学习备考助手</span>
+        </div>
+        <select id="courseSelect" class="course-select">
+          <option value="">请选择课程</option>
+        </select>
+        <button id="addCourseBtn" class="icon-btn" title="新建课程">+</button>
+      </div>
+      <div class="search-bar">
+        <input type="text" id="globalSearch" placeholder="🔍 全局搜索知识点...">
+      </div>
+    </header>
+
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-panel="notes">📝 摘录</button>
+      <button class="nav-tab" data-panel="cards">🃏 卡片</button>
+      <button class="nav-tab" data-panel="questions">✅ 题目</button>
+      <button class="nav-tab" data-panel="review">🔄 复习</button>
+      <button class="nav-tab" data-panel="progress">📊 进度</button>
+      <button class="nav-tab" data-panel="settings">⚙️ 设置</button>
+    </nav>
+
+    <main class="panel-container">
+      <section class="panel active" id="panel-notes"></section>
+      <section class="panel" id="panel-cards"></section>
+      <section class="panel" id="panel-questions"></section>
+      <section class="panel" id="panel-review"></section>
+      <section class="panel" id="panel-progress"></section>
+      <section class="panel" id="panel-settings"></section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal-overlay hidden">
+    <div class="modal" id="modalContent"></div>
+  </div>
+
+  <script src="storage.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
